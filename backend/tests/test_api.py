@@ -325,6 +325,226 @@ def test_plan_rebuild_verifies_against_interpretation(client, house_version):
     assert body["verifiedProbes"] > 0
 
 
+# ---------------------------------------------------------------- feature: coverage
+
+DEVICE_DEF = {
+    "schemaVersion": 1,
+    "fields": [
+        {"id": "carry", "label": "是否携带设备", "position": 0, "type": "boolean", "required": True, "condition": None},
+        {"id": "no", "label": "编号", "position": 1, "type": "text", "required": True,
+         "testDomain": ["ABC"], "condition": {"kind": "equals", "fieldId": "carry", "operand": True}},
+    ],
+}
+
+DOWNSTREAM_DEF = {
+    "schemaVersion": 1,
+    "fields": [
+        {"id": "carry", "label": "是否携带设备", "position": 0, "type": "boolean", "required": True, "condition": None},
+        {"id": "no", "label": "编号", "position": 1, "type": "text", "required": True,
+         "testDomain": ["ABC"], "condition": {"kind": "equals", "fieldId": "carry", "operand": True}},
+        # 设备否且编号参与下游条件 -> 当 carry=False 时 no 隐藏(空), equals no=='ABC' 恒假 -> 不可达
+        {"id": "down", "label": "下游", "position": 2, "type": "text", "required": False,
+         "condition": {"kind": "and", "items": [
+             {"kind": "equals", "fieldId": "carry", "operand": False},
+             {"kind": "equals", "fieldId": "no", "operand": "ABC"}]}},
+    ],
+}
+
+
+def test_coverage_domains_distinct_unanswered_empty_zero():
+    from app.core import coverage as cov
+
+    bool_f = {"id": "b", "type": "boolean", "required": False}
+    txt_f = {"id": "t", "type": "text", "required": False, "testDomain": ["ABC"]}
+    sel_f = {"id": "s", "type": "single_select", "required": False,
+             "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}]}
+    dec_f = {"id": "d", "type": "decimal", "scale": 2, "required": False, "testDomain": ["0.10"]}
+    assert cov.display_domain(bool_f) == [None, False, True]
+    assert cov.display_domain(sel_f) == [None, "a", "b"]
+    assert "" in cov.display_domain(txt_f)  # empty string kept distinct
+    assert "0.00" in cov.display_domain(dec_f)  # zero kept distinct from unanswered
+    assert None in cov.display_domain(dec_f)
+
+
+def test_coverage_device_example_three_cases_and_unreachable():
+    from app.core import coverage as cov
+
+    report = cov.build_report(DOWNSTREAM_DEF, method="both", budget=5000)
+    goals = {g["id"]: g for g in report["goals"]}
+    # 显示且缺号的失败（no shown & required fail）
+    target_fail = goals["req:no:fail"]
+    assert target_fail["status"] == "covered"
+    case = next(c for c in report["cases"] if c["id"] == target_fail["caseId"])
+    assert case["answers"].get("carry") is True  # shown
+    assert "no" not in case["answers"]  # missing number
+    assert any(e["fieldId"] == "no" and e["code"] == "required" for e in case["expected"]["errors"])
+    # 显示且有号的成功
+    target_pass = goals["req:no:pass"]
+    assert target_pass["status"] == "covered"
+    case2 = next(c for c in report["cases"] if c["id"] == target_pass["caseId"])
+    assert case2["answers"].get("carry") is True
+    assert case2["expected"]["errors"] == []
+    # 隐藏且不提交号的成功 (carry=false)
+    assert goals["cond:no:hidden"]["status"] == "covered"
+    # 试图覆盖“设备否而编号参与下游条件”为真 -> 不可达
+    assert goals["cond:down:shown"]["status"] == "unreachable"
+    ex = goals["cond:down:shown"]["evidence"]["exhaustive"]
+    sy = goals["cond:down:shown"]["evidence"]["symbolic"]
+    assert ex["evidence"] == "exhausted"
+    assert sy["evidence"] == "unsatisfiable"
+
+
+def test_coverage_irrelevant_fields_do_not_inflate_work():
+    from app.core import coverage as cov
+
+    fields = [
+        {"id": "carry", "label": "设备", "position": 0, "type": "boolean", "required": True, "condition": None},
+        {"id": "no", "label": "编号", "position": 1, "type": "text", "required": True,
+         "testDomain": ["ABC"], "condition": {"kind": "equals", "fieldId": "carry", "operand": True}},
+    ]
+    for i in range(10):
+        fields.append({"id": f"s{i}", "label": f"单选{i}", "position": 2 + i, "type": "single_select",
+                       "required": False, "condition": None,
+                       "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}, {"value": "c", "label": "C"}]})
+    for i in range(3):
+        fields.append({"id": f"b{i}", "label": f"布尔{i}", "position": 12 + i, "type": "boolean",
+                       "required": False, "condition": None})
+    report = cov.build_report({"schemaVersion": 1, "fields": fields}, method="exhaustive", budget=5000)
+    w = report["work"]["exhaustive"]
+    assert w["fullSpace"] > 100_000_000  # theoretical space is huge
+    assert w["visited"] <= 32  # but actual work is tiny; irrelevant fields held unanswered
+    assert len(w["irrelevantFields"]) == 13
+    assert report["summary"]["covered"] == report["summary"]["totalGoals"]
+
+
+def test_coverage_budget_exhaustion_marks_unknown_not_unreachable():
+    from app.core import coverage as cov
+
+    fields = []
+    for i in range(6):
+        fields.append({"id": f"s{i}", "label": f"S{i}", "position": i, "type": "single_select",
+                       "required": False, "condition": None,
+                       "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}, {"value": "c", "label": "C"}]})
+    items = [{"kind": "equals", "fieldId": f"s{i}", "operand": "a"} for i in range(6)]
+    items.append({"kind": "equals", "fieldId": "s0", "operand": "b"})  # s0=a and s0=b contradiction
+    fields.append({"id": "impossible", "label": "不可达", "position": 6, "type": "text",
+                   "required": False, "condition": {"kind": "and", "items": items}})
+    report = cov.build_report({"schemaVersion": 1, "fields": fields}, method="both", budget=100)
+    g = next(x for x in report["goals"] if x["id"] == "cond:impossible:shown")
+    # 8192 combos > budget -> must be "unknown" (未核查完), never "unreachable"
+    assert g["status"] == "unknown", g
+    assert report["work"]["exhaustive"]["budgetExhausted"] is True
+    assert any("未核查完" in n for n in report["notes"])
+
+
+def test_numeric_bounds_closed_interval_exact_and_hidden_not_checked(client):
+    from app.core import engine as eng
+
+    defn = {
+        "schemaVersion": 1,
+        "fields": [
+            {"id": "flag", "label": "开关", "position": 0, "type": "boolean", "required": False, "condition": None},
+            {"id": "qty", "label": "数量", "position": 1, "type": "decimal", "scale": 0, "required": False,
+             "condition": {"kind": "equals", "fieldId": "flag", "operand": True},
+             "bounds": {"min": "1", "max": "10"}},
+        ],
+    }
+    # exact closed interval: 1 and 10 pass, 0 and 11 rejected, hidden not checked
+    assert not eng.evaluate(defn, {"flag": True, "qty": "1"})["errors"]
+    assert not eng.evaluate(defn, {"flag": True, "qty": "10"})["errors"]
+    e0 = eng.evaluate(defn, {"flag": True, "qty": "0"})["errors"]
+    assert any(x["code"] == "out_of_range" for x in e0)
+    e11 = eng.evaluate(defn, {"flag": True, "qty": "11"})["errors"]
+    assert any(x["code"] == "out_of_range" for x in e11)
+    # hidden field (flag=False) with out-of-range stored answer is not checked
+    rh = eng.evaluate(defn, {"flag": False, "qty": "11"})
+    assert not rh["errors"]
+    assert "qty" in rh["ignoredHidden"]
+
+
+def test_coverage_executes_cases_isolated_and_excluded_from_submissions(client):
+    fid = client.post("/api/forms", json={"name": "cov-isolated", "definition": DEVICE_DEF},
+                      headers={"X-User": "admin"}).json()["id"]
+    before = len(client.get("/api/submissions", headers={"X-User": "admin"}).json()["submissions"])
+    r = client.post(f"/api/forms/{fid}/coverage",
+                    json={"definition": DEVICE_DEF, "method": "both", "budget": 5000, "execute": True},
+                    headers={"X-User": "admin"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["run"]["allMatched"] is True
+    assert body["run"]["caseCount"] == body["report"]["summary"]["cases"]
+    # test submissions must not enter the formal list
+    after = len(client.get("/api/submissions", headers={"X-User": "admin"}).json()["submissions"])
+    assert after == before
+    # the temporary test copy must not appear in the designer's form list
+    names = [f["name"] for f in client.get("/api/forms", headers={"X-User": "admin"}).json()["forms"]]
+    assert "cov-isolated" in names
+    assert not any("临时副本" in n for n in names)
+
+
+def test_coverage_regression_adaptation_not_auto_rebind(client):
+    fid = client.post("/api/forms", json={"name": "reg-src", "definition": DEVICE_DEF},
+                      headers={"X-User": "admin"}).json()["id"]
+    client.post(f"/api/forms/{fid}/publish", headers={"X-User": "admin"})
+    rep = client.post(f"/api/forms/{fid}/coverage",
+                      json={"definition": DEVICE_DEF, "method": "both", "budget": 5000, "execute": False},
+                      headers={"X-User": "admin"}).json()["report"]
+    save = client.post(f"/api/forms/{fid}/coverage/regressions",
+                       json={"definition": DEVICE_DEF, "name": "reg1", "cases": rep["cases"]},
+                       headers={"X-User": "admin"})
+    assert save.status_code == 201, save.text
+    reg_id = save.json()["id"]
+    # same definition -> all runnable and matched
+    same = client.post(f"/api/coverage/regressions/{reg_id}/rerun",
+                       json={"definition": DEVICE_DEF}, headers={"X-User": "admin"}).json()
+    assert same["allMatched"] is True
+    # change field `no` type text->decimal -> cases using it flagged needs_adaptation
+    changed = {
+        "schemaVersion": 1,
+        "fields": [
+            {"id": "carry", "label": "是否携带设备", "position": 0, "type": "boolean", "required": True, "condition": None},
+            {"id": "no", "label": "编号", "position": 1, "type": "decimal", "scale": 0, "required": True,
+             "condition": {"kind": "equals", "fieldId": "carry", "operand": True}},
+        ],
+    }
+    out = client.post(f"/api/coverage/regressions/{reg_id}/rerun",
+                      json={"definition": changed}, headers={"X-User": "admin"}).json()
+    assert out["needsAdaptation"], out
+    reasons = {r["reason"] for r in out["needsAdaptation"][0]["reasons"]}
+    assert "type_changed" in reasons
+
+
+def test_bounds_and_test_domain_definition_validation():
+    from app.core.model import validate_definitions
+
+    bad = [
+        {"id": "x", "label": "X", "position": 0, "type": "text", "required": False,
+         "condition": None, "bounds": {"min": "0"}},  # bounds on text
+    ]
+    codes = {e["code"] for e in validate_definitions(bad)}
+    assert "bounds_type" in codes
+
+    bad2 = [
+        {"id": "y", "label": "Y", "position": 0, "type": "decimal", "scale": 0, "required": False,
+         "condition": None, "bounds": {"min": "10", "max": "1"}},
+    ]
+    codes2 = {e["code"] for e in validate_definitions(bad2)}
+    assert "bounds_order" in codes2
+
+    bad3 = [
+        {"id": "z", "label": "Z", "position": 0, "type": "decimal", "scale": 2, "required": False,
+         "condition": None, "testDomain": ["0.001"]},  # over precision
+    ]
+    codes3 = {e["code"] for e in validate_definitions(bad3)}
+    assert "test_domain_value" in codes3
+
+    ok = [
+        {"id": "w", "label": "W", "position": 0, "type": "decimal", "scale": 2, "required": False,
+         "condition": None, "testDomain": ["0.10", "12.34"], "bounds": {"min": "0.00", "max": "100.00"}},
+    ]
+    assert validate_definitions(ok) == []
+
+
 def test_backend_matches_shared_parity_fixtures():
     import pathlib
 

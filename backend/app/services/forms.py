@@ -98,10 +98,13 @@ def list_forms():
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT id,name,description,revision,status,updated_at,updated_by "
-                "FROM form_definition ORDER BY updated_at DESC"
+                "FROM form_definition WHERE is_test = false ORDER BY updated_at DESC"
             )
             forms = _rows(cur)
-            cur.execute("SELECT form_id, count(*) AS n, max(revision) AS latest FROM form_version GROUP BY form_id")
+            cur.execute(
+                "SELECT form_id, count(*) AS n, max(revision) AS latest FROM form_version "
+                "WHERE form_id IN (SELECT id FROM form_definition WHERE is_test = false) GROUP BY form_id"
+            )
             vers = {str(r["form_id"]): r for r in _rows(cur)}
     for f in forms:
         f["id"] = str(f["id"])

@@ -25,6 +25,10 @@ export interface FieldDef {
   condition: CondExpr | null;
   options?: FieldOption[];
   scale?: number;
+  testDomain?: (string | number)[];
+  bounds?: { min?: string | number | null; max?: string | number | null };
+  min?: string | number | null;
+  max?: string | number | null;
 }
 
 export interface Definition {
@@ -38,7 +42,7 @@ export type AnswerMap = Record<string, unknown>;
 export interface EffectiveResult {
   visible: string[];
   effective: Record<string, Value | null>;
-  errors: { fieldId: string; code: string; message: string }[];
+  errors: { fieldId: string; code: string; message: string; bound?: { min: string | null; max: string | null } }[];
   ignoredHidden: string[];
   ignoredUnknown: string[];
   order: string[];
@@ -69,6 +73,24 @@ function canonical(field: FieldDef, raw: unknown): { ok: boolean; value: Value; 
 
 function toMinor(field: FieldDef, v: unknown): bigint {
   return parseMinor(v, field.scale ?? 0);
+}
+
+/** Extract a decimal field's closed interval as exact minor-unit bounds. */
+function fieldBounds(field: FieldDef): { min: bigint | null; max: bigint | null } {
+  if (field.type !== "decimal") return { min: null, max: null };
+  const scale = field.scale ?? 0;
+  let rawMin: unknown = undefined;
+  let rawMax: unknown = undefined;
+  if (field.bounds && typeof field.bounds === "object") {
+    rawMin = field.bounds.min;
+    rawMax = field.bounds.max;
+  } else {
+    rawMin = field.min;
+    rawMax = field.max;
+  }
+  const lo = rawMin === undefined || rawMin === null ? null : parseMinor(rawMin, scale);
+  const hi = rawMax === undefined || rawMax === null ? null : parseMinor(rawMax, scale);
+  return { min: lo, max: hi };
 }
 
 function cmp(field: FieldDef, cond: { kind: "equals" | "num"; operand: unknown; op?: string }, v: unknown): boolean {
@@ -211,7 +233,7 @@ export function compilePlan(def: Definition): Plan {
   const programs: Record<string, Op[]> = {};
   for (const f of def.fields) programs[f.id] = compileCond(f.condition);
   return {
-    engineVersion: 1,
+    engineVersion: 2,
     definitionHash: "",
     order: topoOrder(def.fields),
     programs,
@@ -303,6 +325,31 @@ export function evaluate(def: Definition, answers: AnswerMap, plan?: Plan | null
     const f = fields[fid];
     if (f && visible[fid] && f.required && eff[fid] == null) {
       errors.push({ fieldId: fid, code: "required", message: `“${f.label}”为必填，当前显示且未填写` });
+    }
+  }
+  // Numeric bound checks: visible fields only; exact fixed-point comparison.
+  for (const fid of order) {
+    const f = fields[fid];
+    if (!f || !visible[fid]) continue;
+    const b = fieldBounds(f);
+    if (b.min === null && b.max === null) continue;
+    const v = eff[fid];
+    if (v === null || v === undefined) continue;
+    const minor = toMinor(f, v);
+    if ((b.min !== null && minor < b.min) || (b.max !== null && minor > b.max)) {
+      const scale = f.scale ?? 0;
+      const span =
+        b.min !== null && b.max !== null
+          ? `需在 [${formatMinor(b.min, scale)}, ${formatMinor(b.max, scale)}] 闭区间内`
+          : b.min !== null
+            ? `需 ≥ ${formatMinor(b.min, scale)}`
+            : `需 ≤ ${formatMinor(b.max!, scale)}`;
+      errors.push({
+        fieldId: fid,
+        code: "out_of_range",
+        message: `“${f.label}”${span}（当前 ${formatMinor(minor, scale)}）`,
+        bound: { min: b.min !== null ? formatMinor(b.min, scale) : null, max: b.max !== null ? formatMinor(b.max, scale) : null },
+      });
     }
   }
   errors.sort((a, b) => (fields[a.fieldId]?.position ?? 0) - (fields[b.fieldId]?.position ?? 0));

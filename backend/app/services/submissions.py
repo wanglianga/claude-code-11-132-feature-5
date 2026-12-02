@@ -30,7 +30,7 @@ def _payload_hash(version_id, draft_revision, answers, stash) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def submit(draft_id, request_no, draft_revision, answers, stash, username, claimed_version_id=None):
+def submit(draft_id, request_no, draft_revision, answers, stash, username, claimed_version_id=None, is_test=False):
     draft = drafts_svc.get_draft(draft_id, evaluate=False)
     version = forms_svc.get_version_raw(draft["versionId"])
     payload_hash = _payload_hash(draft["versionId"], draft_revision, answers, stash)
@@ -128,8 +128,8 @@ def submit(draft_id, request_no, draft_revision, answers, stash, username, claim
             with conn.cursor() as cur:
                 cur.execute(
                     "INSERT INTO submission (id,form_id,version_id,version_revision,draft_id,draft_revision,request_no,"
-                    "payload_hash,answers,effective,engine_used,created_by) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    "payload_hash,answers,effective,engine_used,created_by,is_test) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     (
                         str(sid),
                         version["formId"],
@@ -143,6 +143,7 @@ def submit(draft_id, request_no, draft_revision, answers, stash, username, claim
                         json.dumps(effective_present, ensure_ascii=False),
                         engine_used,
                         username,
+                        bool(is_test),
                     ),
                 )
             conn.commit()
@@ -176,7 +177,7 @@ def submit(draft_id, request_no, draft_revision, answers, stash, username, claim
     }
 
 
-def list_submissions(form_id):
+def list_submissions(form_id, include_tests=False):
     with get_pool().connection() as conn:
         with conn.cursor() as cur:
             q = (
@@ -184,10 +185,16 @@ def list_submissions(form_id):
                 "s.engine_used, s.created_by, s.created_at, s.effective "
                 "FROM submission s JOIN form_definition f ON f.id = s.form_id "
             )
+            where = []
+            params = []
             if form_id:
-                cur.execute(q + "WHERE s.form_id=%s ORDER BY s.created_at DESC", (form_id,))
-            else:
-                cur.execute(q + "ORDER BY s.created_at DESC")
+                where.append("s.form_id=%s")
+                params.append(form_id)
+            if not include_tests:
+                where.append("s.is_test = false")
+            if where:
+                q += "WHERE " + " AND ".join(where) + " "
+            cur.execute(q + "ORDER BY s.created_at DESC", tuple(params))
             rows = cur.fetchall()
             cols = [d[0] for d in cur.description]
     out = []

@@ -232,6 +232,38 @@ export function LabPage() {
     }
   };
 
+  const runCoverageDemo = async () => {
+    patch("coverage", { state: "running", detail: "构建设备/编号/下游示例，穷举+符号两路求覆盖…" });
+    const demo = {
+      schemaVersion: 1,
+      fields: [
+        { id: "carry", label: "是否携带设备", position: 0, type: "boolean", required: true, condition: null },
+        { id: "no", label: "编号", position: 1, type: "text", required: true, testDomain: ["ABC"],
+          condition: { kind: "equals", fieldId: "carry", operand: true } },
+        // 设备=否 时 no 隐藏(空)，故 equals(no,ABC) 恒假 → 此条件为真不可达
+        { id: "down", label: "下游条件", position: 2, type: "text", required: false,
+          condition: { kind: "and", items: [
+            { kind: "equals", fieldId: "carry", operand: false },
+            { kind: "equals", fieldId: "no", operand: "ABC" }] } },
+      ],
+    };
+    try {
+      const res = await api.coverage(metaFormId, { definition: demo, method: "both", budget: 5000, execute: true });
+      const unreachable = res.report.goals.filter((g) => g.status === "unreachable").map((g) => g.label);
+      patch("coverage", {
+        state: res.run?.allMatched ? "passed" : "failed",
+        detail: `目标 ${res.report.summary.totalGoals}：覆盖 ${res.report.summary.covered}、不可达 ${res.report.summary.unreachable}、未核查完 ${res.report.summary.unknown}；用例 ${res.report.summary.cases}，隔离运行与服务端一致 ${res.run?.matched}/${res.run?.caseCount}。不可达：${unreachable.join("、") || "无"}`,
+      });
+    } catch (e) {
+      patch("coverage", { state: "failed", detail: (e as Error).message });
+    }
+  };
+
+  const [metaFormId, setMetaFormId] = useState<string>("");
+  useEffect(() => {
+    api.meta().then((m) => setMetaFormId(m.sampleFormId)).catch(() => {});
+  }, []);
+
   return (
     <div className="page">
       <div className="page-head">
@@ -248,7 +280,7 @@ export function LabPage() {
           <div className="card">
             <div className="card-head">
               <h3>对抗与边界检查</h3>
-              <button className="btn sm" style={{ marginLeft: "auto" }} onClick={() => { runForgery(); runCycle(); runUnknownType(); runStale(); runConcurrent(); runSemantics(); }}>
+              <button className="btn sm" style={{ marginLeft: "auto" }} onClick={() => { runForgery(); runCycle(); runUnknownType(); runStale(); runConcurrent(); runSemantics(); runCoverageDemo(); }}>
                 运行全部
               </button>
             </div>
@@ -259,6 +291,7 @@ export function LabPage() {
               <CheckRow id="stale" title="旧版草稿提交" check={checks.stale} run={runStale} />
               <CheckRow id="concurrent" title="两端同时保存" check={checks.concurrent} run={runConcurrent} />
               <CheckRow id="semantics" title="0、空、false、0.10 语义" check={checks.semantics} run={runSemantics} />
+              <CheckRow id="coverage" title="有界覆盖：设备/编号/不可达下游" check={checks.coverage} run={runCoverageDemo} />
             </div>
           </div>
 

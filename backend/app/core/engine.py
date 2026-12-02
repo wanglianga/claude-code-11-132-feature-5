@@ -19,9 +19,9 @@ import random
 from typing import Any
 
 from .decimal_util import canonical_value, format_minor, parse_decimal_to_minor
-from .model import compute_graph, FIELD_TYPES
+from .model import compute_graph, field_bounds, FIELD_TYPES
 
-ENGINE_VERSION = 1
+ENGINE_VERSION = 2
 
 
 def definition_hash(definition: dict) -> str:
@@ -222,6 +222,38 @@ def evaluate(definition: dict, answers: dict, plan: dict | None = None) -> dict:
                     "fieldId": fid,
                     "code": "required",
                     "message": f"“{f.get('label', fid)}”为必填，当前显示且未填写",
+                }
+            )
+
+    # Numeric bound checks (only visible fields; hidden fields are never checked).
+    # Comparison is exact fixed-point on integer minor units — no binary floating point.
+    for fid in order:
+        f = fields_by_id.get(fid)
+        if not f or not visible.get(fid):
+            continue
+        lo, hi = field_bounds(f)
+        if lo is None and hi is None:
+            continue
+        v = eff.get(fid)
+        if v is None:
+            continue
+        out_of_range = (lo is not None and v < lo) or (hi is not None and v > hi)
+        if out_of_range:
+            label = f.get("label", fid)
+            scale = f.get("scale", 0)
+            if lo is not None and hi is not None:
+                span = f"需在 [{format_minor(lo, scale)}, {format_minor(hi, scale)}] 闭区间内"
+            elif lo is not None:
+                span = f"需 ≥ {format_minor(lo, scale)}"
+            else:
+                span = f"需 ≤ {format_minor(hi, scale)}"
+            errors.append(
+                {
+                    "fieldId": fid,
+                    "code": "out_of_range",
+                    "message": f"“{label}”{span}（当前 {format_minor(v, scale)}）",
+                    "bound": {"min": format_minor(lo, scale) if lo is not None else None,
+                              "max": format_minor(hi, scale) if hi is not None else None},
                 }
             )
 

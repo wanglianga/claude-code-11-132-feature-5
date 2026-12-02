@@ -23,6 +23,32 @@ React + TypeScript 前端、FastAPI 后端、PostgreSQL 存储，自带虚构登
 - 仅 `isEmpty` 对空成立；`equals`、`num` 遇空一律为 `false`（`and`/`or`/`not` 照常组合）。
 - 隐藏前的输入可暂存在本机（localStorage），重新显示时可一键恢复；但**服务端正式提交只接受提交当时显示且通过校验的字段**。
 
+### 数值闭区间校验（本迭代新增）
+- 十进制字段可声明**闭区间** `bounds`（`{"min": "...", "max": "..."}`，或字段级 `min`/`max`），两端可选。
+- 按**精确定点**比较（整数 minor units），不看二进制浮点。
+- **仅对当前显示的字段校验**：隐藏字段即便带超界值也不检验（`ignoredHidden`）。
+- 越界返回错误码 `out_of_range`，报文带 `bound` 上下界；`0`、空、false 之间仍严格区分。
+
+### 有界覆盖检查（本迭代新增，核心）
+设计者改一个条件后，**随手预览填一次不报错，不代表每个分支都能正常提交**。因此新增“只在设计者声明的有限测试域内”的覆盖检查：
+
+- **声明有限测试域**（`testDomain`）：布尔含 `未答 / false / true`，单选含 `未答 / 各选项`，十进制列出有限精确定点值，文本列出有限字符串。**未答、空字符串 `""`、数值 `0` 三者按父任务区分**。
+- **覆盖目标**：每条显示条件的真/假、每项必填的通过/失败、每个数值界的两侧（`within / below-min / above-max`）。
+- **有效赋值**：所有用例只填“提交当时可见”的字段，隐藏字段一律取未答；本机草稿暂存**不参与**测试，因此不能借不可见答案制造一条看似可达的条件。
+- **两种策略**：
+  - **穷举**：枚举相关字段的完整笛卡尔积；但对条件无关且无覆盖目标的字段保持未答，记录“实际访问组合数”而非理论空间。
+  - **符号**：按目标依赖（祖先字段）拓扑求解见证，把对叶子条件等价的取值折叠，十进制按精确定点比较；完整编码空值、显示依赖与精确数值比较。
+- **不可达必须给依据**：只有穷举“已穷尽”或符号“约束不可满足”时才标 `unreachable`；预算用尽的保持 `unknown`（未核查完），**没找到样本不能直接标死分支**。
+- **隔离运行 + 真实服务端校验**：每个用例在临时测试版本 `is_test=true` 的独立草稿中通过真实 `POST /submit` 提交，对比有效字段集合、错误字段与提交结果；差异定位到具体条件与定义版。测试提交不进正式提交列表，临时副本也不出现在设计者表单列表。
+- **回归集**：设计者可保存。字段改类型 / 改选项 / 删除后，旧用例按**稳定 id** 判定“待适配”，**不按同名字段自动接续**。
+- **预算用尽**时展示已覆盖目标、见证与未核查范围；只有完整检查后才允许说“声明域内无未覆盖可达目标”。
+
+示例（“先问是否设备、是才要求编号，编号域={未答, ABC}”）：生成
+1. 显示且缺号的失败（`carry=true` 未填 `no`）；
+2. 显示且有号的成功（`carry=true, no=ABC`）；
+3. 隐藏且不提交号的成功（`carry=false`）。
+若再加一条 `下游 = (carry=false 且 no=ABC)`，覆盖检查会报告它**不可达**——因为 `carry=false` 时 `no` 隐藏为空，`equals(no,ABC)` 恒假（穷举:已穷尽，符号:约束不可满足）。
+
 ### 十进制（拒绝二进制浮点）
 - 值以**整数 minor units + 声明 scale** 保存（例如 `0.10` @ scale=2 → `10`），前后端都用整数/BigInt 运算。
 - 输入小数位超过声明精度直接**拒绝**（错误码 `decimal_precision`），绝不静默舍入；输入浮点数或指数表示同样拒绝。
@@ -51,18 +77,19 @@ backend/
   app/
     core/model.py        # 定义校验：id/类型/操作数类型/未知引用/环检测/拓扑
     core/decimal_util.py # 精确定点解析（整数 minor units）
-    core/engine.py       # 解释求值 + 编译计划 + 探针核对
+    core/engine.py       # 解释求值 + 编译计划 + 数值界 + 探针核对
+    core/coverage.py     # 有界用例生成（穷举/符号）、覆盖目标、不可达依据、回归适配
     core/seed.py         # 虚构样例“家用辅助器具登记表”
-    services/            # forms / drafts / submissions / bench
+    services/            # forms / drafts / submissions / bench / coverage
     main.py              # FastAPI 路由（API + 可选托管前端）
     openapi.py           # OpenAPI 3.1 标签化文档 + Swagger UI
-  tests/test_api.py      # 18 个后端/Python 语义测试
+  tests/test_api.py      # 26 个后端/Python 语义 + 覆盖检查测试
   scripts/gen_parity.py  # 生成跨引擎一致性夹具
 frontend/
-  src/engine.ts          # 与后端逐字对齐的 TS 引擎（解释 + 编译）
+  src/engine.ts          # 与后端逐字对齐的 TS 引擎（解释 + 编译 + 数值界）
   src/decimal.ts         # BigInt 精确定点
-  src/pages/             # 总览 / 设计 / 填写 / 提交列表 / 验证实验室
-  src/__tests__/         # 9 个引擎语义测试 + 264 条跨引擎夹具
+  src/pages/             # 总览 / 设计 / 填写 / 提交列表 / 验证实验室 / 覆盖检查
+  src/__tests__/         # 11 个引擎语义测试 + 265 条跨引擎夹具
 shared/parity-fixtures.json
 Dockerfile / docker-compose.yml
 ```
@@ -114,23 +141,26 @@ cd frontend
 
 ### 自动化测试（已实际执行通过）
 ```bash
-# 后端 18 个测试（使用隔离 schema forms_test，自动重建）
+# 后端 26 个测试（使用隔离 schema forms_test，自动重建）
 cd backend
 FORMS_SCHEMA=forms_test .venv/bin/python -m pytest tests -q
-# 实测 => 18 passed
+# 实测 => 26 passed
 
-# 前端 274 个测试（9 语义 + 264 跨引擎一致性夹具 + 1 夹具计数自检）
+# 前端 276 个测试（11 语义 + 264 跨引擎一致性夹具 + 1 夹具计数自检）
 cd frontend
-/opt/node-22/bin/npm test        # 实测 vitest run => 274 passed
+/opt/node-22/bin/npm test        # 实测 vitest run => 276 passed
 /opt/node-22/bin/npm run typecheck
 ```
-跨引擎一致性夹具由 `backend/scripts/gen_parity.py` 生成，后端与前端同一组 264 个用例逐一比对 `visible/effective/errors/ignoredHidden`，确保三处（预览/填写/复核）语义一致。
+跨引擎一致性夹具由 `backend/scripts/gen_parity.py` 生成，后端与前端同一组 264 个用例逐一比对 `visible/effective/errors/ignoredHidden`，确保三处（预览/填写/复核）语义一致。本迭代引擎版本升为 `ENGINE_VERSION=2`（新增数值界校验），夹具已随之重建。
 
 ### 已实测验证的结论（本轮）
-- 后端 pytest：18 passed；前端 vitest：274 passed；`tsc -b` 无错误。
-- 浏览器实测（Playwright，Chromium）：样例填写 → 设备改“否”后隐藏并暂存 → 恢复成功；`0.100` 被拒、`0.10` 保留；提交后有效答案不含设备号；同请求号重放返回原结果、同号异内容 409；旧版草稿 409 `stale_version`。
-- 20 分支 × 5000 次填写：解释 391ms、编译 136ms（约 2.9×），两模式结果一致。
-- Swagger UI `/docs` 与 `/openapi.json` 返回 200。
+- 后端 pytest：**26 passed**；前端 vitest：**276 passed**；`tsc -b` 无错误；`vite build` 成功。
+- 有界覆盖：样例表单 23 个覆盖目标全部可达；设备/编号/下游示例正确把“设备否且编号参与下游条件”报告为 **不可达**（穷举已穷尽 + 符号约束不可满足）；13 个用例在隔离填写器运行并经真实服务端校验 **13/13 一致**；测试提交 `is_test=true` 不进正式列表、临时副本不出现在表单列表。
+- 数值界：`[1,10]` 的 `1/10` 通过、`0/11` 出界、隐藏字段不检验；`0.10` 在 `[0.09,0.11]` 内精确保留。
+- 无关字段演示：在一张“设备条件表”上再加 **10 个单选 + 3 个布尔** 的无关字段（均不影响任何条件、也非覆盖目标），理论全空间 254,803,968，实际只枚举 9 组合、最终访问 8 次（这 13 个无关字段保持未答），报告记录的是实访组合而非理论空间。
+- 回归集：字段 `text→decimal` 改类型后旧用例标 `needs_adaptation`（`type_changed`），不按同名字段接续。
+- 通过真实 ASGI/HTTP 栈：`/`（SPA）200、`/docs` 及 `/openapi.json` 200。
+- （历史迭代沿用）浏览器实测：设备改“否”后隐藏并暂存、`0.100` 被拒、`0.10` 保留、隐藏值不进正式答案、幂等重放与 `stale_version` 等结论不变。
 
 ### 手工验证脚本（浏览器中）
 打开 `http://localhost:8000`，按下列步骤复现题目要求：
@@ -145,10 +175,16 @@ cd frontend
    - 未知字段 / 类型不符 → 被拒（`unknown_ref`、`operand_type`）；
    - 旧版草稿提交 → `409 stale_version`；
    - 两端同时保存 → 一方成功、一方 `409 draft_conflict`；
-   - 20 分支重复填写性能对照（解释 vs 编译）。
+   - 20 分支重复填写性能对照（解释 vs 编译）；
+   - 有界覆盖：设备/编号/不可达下游 → 两路求见证并隔离运行。
+5. **覆盖检查**（左侧导航 “覆盖检查”）：
+   - 选择登记表 → 选生成策略（穷举/符号/两路）→ 运行；概览显示覆盖/不可达/未核查完，工作记录区分理论全空间与实访组合；
+   - 覆盖目标表逐项给出状态 + 依据（穷举已穷尽 / 符号约束不可满足 / 见证）+ 见证赋值；
+   - 用例在隔离填写器运行并真实调用服务端校验，“服务端接受/拒绝”与“与预期一致”逐条显示，不一致定位到条件；测试记录不进正式提交列表；
+   - “保存为回归集”后可在同页重跑；改字段类型/选项/删除后旧用例标“待适配”，不按同名接续。
 
 ### OpenAPI / Swagger UI
-- 文档：`http://localhost:8000/docs`（OpenAPI 3.1，按 `meta/forms/engine/drafts/submissions` 分组，含本地账号安全方案 `X-User`）。
+- 文档：`http://localhost:8000/docs`（OpenAPI 3.1，按 `meta/forms/engine/drafts/submissions/coverage` 分组，含本地账号安全方案 `X-User`）。
 
 ---
 
@@ -166,7 +202,11 @@ cd frontend
 | POST | `/api/drafts` | 基于版本创建草稿 |
 | PUT | `/api/drafts/{id}` | 乐观锁保存（`expectedRevision`） |
 | POST | `/api/drafts/{id}/submit` | 正式提交（幂等请求号 + 版本 + 修订） |
-| GET | `/api/submissions` | 提交列表（服务端复核快照） |
+| POST | `/api/forms/{id}/coverage` | 有界覆盖检查（穷举/符号/两路），隔离运行并真实服务端校验（`is_test` 不入正式列表） |
+| POST | `/api/forms/{id}/coverage/regressions` | 保存回归集（冻结答案 + 引用字段指纹） |
+| GET | `/api/forms/{id}/coverage/regressions` | 列出回归集 |
+| POST | `/api/coverage/regressions/{rid}/rerun` | 按当前定义重跑；字段变化标“待适配” |
+| GET | `/api/submissions` | 提交列表（服务端复核快照，默认排除 `is_test` 测试记录） |
 | POST | `/api/versions/{vid}/bench` | 20 分支解释/编译性能对照 |
 
 ---
@@ -177,3 +217,7 @@ cd frontend
 - **三处同源**：前端 `engine.ts` 与后端 `engine.py` 采用相同的数据形状与拓扑排序，264 条夹具用例逐条比对锁定一致性。
 - **十进制无浮点**：全链路整数 minor units（Python `int` / TS `BigInt`），超精度拒绝而非舍入。
 - **隐藏值不可伪造**：服务端以自身求值结果为准，客户端塞入的隐藏字段一律丢弃并记录于 `ignoredHidden`。
+- **覆盖只证声明域**：有界覆盖工具从不宣称覆盖任意输入；不可达只在“穷举已穷尽”或“符号约束不可满足”时判定，预算用尽保持 `unknown`。无关字段保持未答使实访组合远小于理论空间，报告区分三者的组合数。
+- **用例隔离**：覆盖/回归用例在 `is_test=true` 的临时版本与草稿中经真实服务端 `submit` 运行，测试记录与临时副本都不进入正式列表；隐藏字段只以未答参与，本机暂存不参与。
+- **回归按稳定 id 适配**：保存时冻结每个用例的答案与其引用字段的指纹；改类型/改选项/删字段后按 id 判定“待适配”，绝不按同名字段自动接续。
+- **数值界精确且仅对可见字段**：闭区间按整数 minor units 精确定点比较，隐藏字段不检验，越界返回 `out_of_range` 并附上下界。

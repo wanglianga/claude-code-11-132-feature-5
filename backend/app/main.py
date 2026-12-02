@@ -18,6 +18,7 @@ from .services import forms as forms_svc
 from .services import drafts as drafts_svc
 from .services import submissions as subs_svc
 from .services import bench as bench_svc
+from .services import coverage as coverage_svc
 from .spa import mount_spa
 from . import openapi as openapi_doc
 
@@ -84,6 +85,21 @@ class SubmitBody(BaseModel):
 
 class BenchBody(BaseModel):
     fills: int = Field(default=2000, ge=10, le=20000)
+
+
+class CoverageBody(BaseModel):
+    definition: dict[str, Any] | None = None
+    # "exhaustive" | "symbolic" | "both"
+    method: str = Field(default="both")
+    budget: int = Field(default=20000, ge=50, le=200000)
+    execute: bool = Field(default=True)
+    name: str = Field(default="覆盖检查", max_length=120)
+
+
+class SaveRegressionBody(BaseModel):
+    definition: dict[str, Any]
+    name: str = Field(default="回归集", max_length=120)
+    cases: list[dict[str, Any]] = Field(default_factory=list)
 
 
 @app.get("/api/health")
@@ -250,6 +266,49 @@ def bench(version_id: str, body: BenchBody, user=Depends(auth.current_user)):
 @app.get("/api/bench")
 def bench_history(user=Depends(auth.current_user)):
     return {"runs": bench_svc.list_runs()}
+
+
+# ---------------------------------------------------------------- coverage
+
+
+@app.post("/api/forms/{form_id}/coverage")
+def run_coverage(form_id: str, body: CoverageBody, user=Depends(auth.current_user)):
+    """Bounded test-case generation + coverage check.
+
+    Non-mutating w.r.t. the live form: every executed case runs in an isolated
+    throwaway test copy and is flagged ``is_test`` so it stays out of the
+    formal submission list.
+    """
+    if body.method not in ("exhaustive", "symbolic", "both"):
+        raise HTTPException(422, {"code": "method", "message": "method 只能是 exhaustive / symbolic / both"})
+    # Use the body definition if given, else the live draft definition.
+    definition = body.definition or forms_svc.get_form_raw(form_id).get("definition")
+    if not definition:
+        raise HTTPException(404, {"code": "no_definition", "message": "登记表尚无定义"})
+    errors = validate_definitions(definition.get("fields") or [])
+    if errors:
+        raise HTTPException(422, {"code": "invalid_definition", "errors": errors})
+    return coverage_svc.run_coverage(
+        body.name, definition, body.method, body.budget, user["username"], execute=body.execute
+    )
+
+
+@app.post("/api/forms/{form_id}/coverage/regressions", status_code=201)
+def save_regression(form_id: str, body: SaveRegressionBody, user=Depends(auth.current_user)):
+    if user["role"] != "designer":
+        raise HTTPException(403, {"code": "role", "message": "仅设计者可保存回归集"})
+    return coverage_svc.save_regression(form_id, body.name, body.definition, body.cases, user["username"])
+
+
+@app.get("/api/forms/{form_id}/coverage/regressions")
+def list_regressions(form_id: str, user=Depends(auth.current_user)):
+    return {"regressions": coverage_svc.list_regressions(form_id)}
+
+
+@app.post("/api/coverage/regressions/{regression_id}/rerun")
+def rerun_regression(regression_id: str, body: SaveRegressionBody, user=Depends(auth.current_user)):
+    """Re-run a saved regression against a supplied (current) definition."""
+    return coverage_svc.rerun_regression(regression_id, body.definition, user["username"])
 
 
 # Optionally serve the built frontend so a single container exposes UI + API.

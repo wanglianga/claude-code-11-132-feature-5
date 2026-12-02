@@ -22,6 +22,12 @@ export interface FieldDef {
   condition: CondExpr | null;
   options?: FieldOption[];
   scale?: number;
+  /** Finite declared test domain (text/decimal only). Decimal entries are exact literals. */
+  testDomain?: (string | number)[];
+  /** Closed numeric interval for a decimal field (exact fixed-point compare). */
+  bounds?: { min?: string | number | null; max?: string | number | null };
+  min?: string | number | null;
+  max?: string | number | null;
 }
 
 export interface Definition {
@@ -82,6 +88,68 @@ export interface Evaluation {
   errors: { fieldId: string; code: string; message: string }[];
   ignoredHidden: string[];
   ignoredUnknown: string[];
+}
+
+export interface CoverageGoal {
+  id: string;
+  kind: "condition" | "required" | "bound";
+  fieldId: string;
+  label: string;
+  expect?: "shown" | "hidden" | "pass" | "fail";
+  side?: "within" | "below-min" | "above-max";
+  status: "covered" | "unreachable" | "unknown";
+  evidence: Record<string, { status: string; evidence: string; steps?: number; visited?: number; enumeratedSpace?: number; budgetExhausted?: boolean }>;
+  caseId: string | null;
+  witness: Record<string, unknown> | null;
+}
+
+export interface CoverageCase {
+  id: string;
+  answers: Record<string, unknown>;
+  expected: { visible: string[]; effective: Record<string, string | boolean | null>; errors: { fieldId: string; code: string }[] };
+  engineVisible: string[];
+  engineEffective: Record<string, unknown>;
+  coveredGoals: string[];
+}
+
+export interface CoverageRunCase {
+  caseId: string;
+  requestNo: string;
+  accepted: boolean;
+  serverEffective: Record<string, string | boolean | null>;
+  serverErrors: { fieldId: string; code: string }[];
+  matched: boolean;
+  diff: { fieldId: string; kind: string; code?: string; condition?: CondExpr | null; label?: string }[];
+}
+
+export interface CoverageReport {
+  definitionHash: string;
+  method: "exhaustive" | "symbolic" | "both";
+  budget: number;
+  domains: Record<string, { type: FieldType; values: (string | boolean | number | null)[] }>;
+  goals: CoverageGoal[];
+  cases: CoverageCase[];
+  work: Record<string, Record<string, unknown>>;
+  summary: { totalGoals: number; covered: number; unreachable: number; unknown: number; cases: number };
+  notes: string[];
+}
+
+export interface CoverageRun {
+  versionId: string;
+  isTest: boolean;
+  caseCount: number;
+  accepted: number;
+  matched: number;
+  mismatched: number;
+  durationMs: number;
+  cases: CoverageRunCase[];
+  allMatched: boolean;
+  note: string;
+}
+
+export interface CoverageResponse {
+  report: CoverageReport;
+  run: CoverageRun | null;
 }
 
 export interface Draft {

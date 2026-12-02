@@ -89,6 +89,22 @@ CREATE TABLE IF NOT EXISTS bench_run (
     per_fill_ms  numeric NOT NULL,
     created_at   timestamptz NOT NULL DEFAULT now()
 );
+
+-- Test records (coverage / regression runs) are flagged so they never appear
+-- in the formal submission list or the designer's form list.
+ALTER TABLE submission ADD COLUMN IF NOT EXISTS is_test boolean NOT NULL DEFAULT false;
+ALTER TABLE form_definition ADD COLUMN IF NOT EXISTS is_test boolean NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS coverage_regression (
+    id                   uuid PRIMARY KEY,
+    form_id              uuid NOT NULL REFERENCES form_definition(id) ON DELETE CASCADE,
+    version_id           uuid NOT NULL REFERENCES form_version(id) ON DELETE CASCADE,
+    name                 text NOT NULL DEFAULT '',
+    definition_fingerprint jsonb NOT NULL,
+    cases                jsonb NOT NULL DEFAULT '[]'::jsonb,
+    created_by           text NOT NULL DEFAULT '',
+    created_at           timestamptz NOT NULL DEFAULT now()
+);
 """
 
 _pool: ConnectionPool | None = None

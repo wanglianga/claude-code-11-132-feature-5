@@ -18,6 +18,7 @@ HOUSEHOLD_FIELDS = [
         "position": 1,
         "type": "text",
         "required": True,
+        "testDomain": ["D-100", "D-200"],
         "condition": {"kind": "equals", "fieldId": "carry_device", "operand": True},
     },
     {
@@ -40,6 +41,8 @@ HOUSEHOLD_FIELDS = [
         "type": "decimal",
         "required": False,
         "scale": 0,
+        "testDomain": ["0", "1", "2"],
+        "bounds": {"min": "0", "max": "5"},
         "condition": None,
     },
     {
@@ -49,6 +52,7 @@ HOUSEHOLD_FIELDS = [
         "type": "decimal",
         "required": False,
         "scale": 2,
+        "testDomain": ["0.10", "12.34"],
         "condition": {"kind": "num", "fieldId": "quantity", "op": "gt", "operand": "0"},
     },
     {
@@ -71,6 +75,7 @@ HOUSEHOLD_FIELDS = [
         "position": 6,
         "type": "text",
         "required": False,
+        "testDomain": ["已有备注"],
         "condition": None,
     },
     {
@@ -79,6 +84,7 @@ HOUSEHOLD_FIELDS = [
         "position": 7,
         "type": "text",
         "required": True,
+        "testDomain": ["13800000000"],
         "condition": {
             "kind": "and",
             "items": [

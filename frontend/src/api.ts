@@ -104,4 +104,30 @@ export const api = {
     request<{ runs: { id: string; mode: string; fills: number; branches: number; totalMs: number; perFillMs: number; createdAt: string }[] }>(
       "/bench",
     ),
+  coverage: (formId: string, body: { definition?: unknown; method: "exhaustive" | "symbolic" | "both"; budget?: number; execute?: boolean; name?: string }) =>
+    request<import("./types").CoverageResponse>(`/forms/${formId}/coverage`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  saveRegression: (formId: string, body: { definition: unknown; name: string; cases: import("./types").CoverageCase[] }) =>
+    request<{ id: string; name: string; caseCount: number }>(`/forms/${formId}/coverage/regressions`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  regressions: (formId: string) =>
+    request<{ regressions: { id: string; name: string; versionId: string; createdAt: string; caseCount: number }[] }>(
+      `/forms/${formId}/coverage/regressions`,
+    ),
+  rerunRegression: (regressionId: string, definition: unknown) =>
+    request<{
+      totalCases: number;
+      runnableCases: number;
+      needsAdaptation: { caseId: string; reasons: { fieldId: string; reason: string; from?: string; to?: string }[] }[];
+      allMatched: boolean;
+      mismatched: import("./types").CoverageRunCase[];
+      results: import("./types").CoverageRunCase[];
+    }>(`/coverage/regressions/${regressionId}/rerun`, {
+      method: "POST",
+      body: JSON.stringify({ definition }),
+    }),
 };

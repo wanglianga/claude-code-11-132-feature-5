@@ -29,6 +29,7 @@ MAX_CONDITION_NODES = 200
 MAX_FIELDS = 100
 MAX_DECIMAL_SCALE = 6
 MAX_DECIMAL_INT_DIGITS = 12
+MAX_TEST_DOMAIN = 50
 
 
 def err(code: str, message: str, **extra):
@@ -97,6 +98,135 @@ def _parse_decimal_literal(value, scale: int):
         raise ValueError(str(e))
 
 
+def _validate_test_domain(f: dict, errors: list):
+    """Validate an optional finite test-domain declaration on a field.
+
+    testDomain only applies to `text` and `decimal` fields (booleans and
+    single-selects already have a finite intrinsic domain). It is a list of
+    exact values; for decimals each value must be a literal representable at
+    the field's declared scale.
+    """
+    td = f.get("testDomain")
+    if td is None:
+        return
+    fid = f.get("id")
+    ftype = f.get("type")
+    if ftype not in ("text", "decimal"):
+        errors.append(err("test_domain_type", f"字段 {fid} 的类型 {ftype!r} 不支持 testDomain（布尔/单选用固定域）", fieldId=fid))
+        return
+    if not isinstance(td, list) or not td:
+        errors.append(err("test_domain", f"字段 {fid} 的 testDomain 必须是非空数组", fieldId=fid))
+        return
+    if len(td) > MAX_TEST_DOMAIN:
+        errors.append(err("test_domain_size", f"字段 {fid} 的 testDomain 超过上限 {MAX_TEST_DOMAIN}", fieldId=fid))
+        return
+    scale = f.get("scale", 0) if ftype == "decimal" else 0
+    if ftype == "text":
+        seen = set()
+        for i, v in enumerate(td):
+            if not isinstance(v, str):
+                errors.append(err("test_domain_value", f"字段 {fid} 的 testDomain 第 {i + 1} 项必须是字符串", fieldId=fid))
+                return
+            if len(v) > 2000:
+                errors.append(err("test_domain_value", f"字段 {fid} 的 testDomain 第 {i + 1} 项超过 2000 字", fieldId=fid))
+                return
+            if v in seen:
+                errors.append(err("test_domain_dup", f"字段 {fid} 的 testDomain 含重复值 {v!r}", fieldId=fid))
+            seen.add(v)
+    else:  # decimal
+        seen = set()
+        for i, v in enumerate(td):
+            try:
+                minor = _parse_decimal_literal(v, scale)
+            except ValueError as e:
+                errors.append(
+                    err("test_domain_value", f"字段 {fid} 的 testDomain 第 {i + 1} 项不是合法定点数: {e}", fieldId=fid)
+                )
+                return
+            if minor in seen:
+                errors.append(err("test_domain_dup", f"字段 {fid} 的 testDomain 含重复的精确值 {v!r}", fieldId=fid))
+            seen.add(minor)
+
+
+def _validate_bounds(f: dict, errors: list):
+    """Validate an optional closed numeric interval `bounds`.
+
+    Shape: {"min": "<decimal literal>" | null, "max": "<decimal literal>" | null}
+    Only decimals may declare bounds. Both ends are optional; min/max may also be
+    given directly on the field (min/max) as a convenience. Comparisons are exact
+    fixed-point; there is no binary floating point.
+    """
+    fid = f.get("id")
+    ftype = f.get("type")
+    has_bounds = "bounds" in f and f.get("bounds") is not None
+    has_min = "min" in f and f.get("min") is not None
+    has_max = "max" in f and f.get("max") is not None
+    if not (has_bounds or has_min or has_max):
+        return
+    if ftype != "decimal":
+        errors.append(err("bounds_type", f"字段 {fid} 只有十进制字段可以声明数值界", fieldId=fid))
+        return
+    scale = f.get("scale", 0)
+    bounds = f.get("bounds")
+    if has_bounds:
+        if not isinstance(bounds, dict):
+            errors.append(err("bounds_shape", f"字段 {fid} 的 bounds 必须是对象", fieldId=fid))
+            return
+        raw_min = bounds.get("min")
+        raw_max = bounds.get("max")
+    else:
+        raw_min = f.get("min")
+        raw_max = f.get("max")
+    if has_bounds and has_min:
+        errors.append(err("bounds_shape", f"字段 {fid} 同时使用了 bounds 与 min，请只保留一种", fieldId=fid))
+    if has_bounds and has_max:
+        errors.append(err("bounds_shape", f"字段 {fid} 同时使用了 bounds 与 max，请只保留一种", fieldId=fid))
+    if raw_min is None and raw_max is None:
+        errors.append(err("bounds_shape", f"字段 {fid} 的 bounds 至少需要 min 或 max 一端", fieldId=fid))
+        return
+    lo = hi = None
+    if raw_min is not None:
+        try:
+            lo = _parse_decimal_literal(raw_min, scale)
+        except ValueError as e:
+            errors.append(err("bounds_value", f"字段 {fid} 的 bounds.min 不是合法定点数: {e}", fieldId=fid))
+    if raw_max is not None:
+        try:
+            hi = _parse_decimal_literal(raw_max, scale)
+        except ValueError as e:
+            errors.append(err("bounds_value", f"字段 {fid} 的 bounds.max 不是合法定点数: {e}", fieldId=fid))
+    if lo is not None and hi is not None and lo > hi:
+        errors.append(err("bounds_order", f"字段 {fid} 的 bounds.min({raw_min}) 大于 max({raw_max})", fieldId=fid))
+
+
+def field_bounds(field: dict):
+    """Return (lo_minor, hi_minor) for a decimal field's closed interval, each
+    possibly None, or (None, None) when no bounds are declared."""
+    if field.get("type") != "decimal":
+        return (None, None)
+    scale = field.get("scale", 0)
+    b = field.get("bounds")
+    raw_min = raw_max = None
+    if isinstance(b, dict):
+        raw_min = b.get("min")
+        raw_max = b.get("max")
+    else:
+        raw_min = field.get("min")
+        raw_max = field.get("max")
+    lo = hi = None
+    if raw_min is not None:
+        try:
+            lo = _parse_decimal_literal(raw_min, scale)
+        except ValueError:
+            lo = None
+    if raw_max is not None:
+        try:
+            hi = _parse_decimal_literal(raw_max, scale)
+        except ValueError:
+            hi = None
+    return (lo, hi)
+
+
 def validate_definitions(fields: list) -> list:
     """Return list of errors; empty means publishable."""
     errors = []
@@ -148,6 +278,8 @@ def validate_definitions(fields: list) -> list:
             scale = f.get("scale")
             if not isinstance(scale, int) or isinstance(scale, bool) or not (0 <= scale <= MAX_DECIMAL_SCALE):
                 errors.append(err("scale", f"字段 {fid} 的 scale 必须是 0..{MAX_DECIMAL_SCALE} 的整数", fieldId=fid))
+        _validate_test_domain(f, errors)
+        _validate_bounds(f, errors)
         if not is_condition_shape_ok(f.get("condition")):
             errors.append(err("condition_shape", f"字段 {fid} 的显示条件结构不合法", fieldId=fid))
         elif _count_nodes(f.get("condition")) > MAX_CONDITION_NODES:

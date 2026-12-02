@@ -8,6 +8,7 @@ import { DesignerPage } from "./pages/DesignerPage";
 import { FillPage } from "./pages/FillPage";
 import { SubmissionsPage } from "./pages/SubmissionsPage";
 import { LabPage } from "./pages/LabPage";
+import { CoveragePage } from "./pages/CoveragePage";
 
 interface Parsed {
   page: string;
@@ -51,10 +52,11 @@ export default function App() {
     { key: "fill", label: "填写", href: "#/fill", glyph: "▤" },
     { key: "submissions", label: "提交列表", href: "#/submissions", glyph: "☰" },
     { key: "lab", label: "验证实验室", href: "#/lab", glyph: "⚗" },
+    { key: "coverage", label: "覆盖检查", href: "#/coverage", glyph: "◫", hint: "有界用例" },
   ];
 
   const activeKey =
-    route.page === "design" || route.page === "fill" || route.page === "submissions" || route.page === "lab"
+    route.page === "design" || route.page === "fill" || route.page === "submissions" || route.page === "lab" || route.page === "coverage"
       ? route.page
       : "home";
 
@@ -109,6 +111,7 @@ export default function App() {
                 {activeKey === "fill" && "填写登记表"}
                 {activeKey === "submissions" && "提交列表"}
                 {activeKey === "lab" && "验证实验室"}
+                {activeKey === "coverage" && "覆盖检查"}
               </strong>
             </div>
             <div className="spacer" />
@@ -127,6 +130,8 @@ export default function App() {
               <SubmissionsPage />
             ) : route.page === "lab" ? (
               <LabPage />
+            ) : route.page === "coverage" ? (
+              <CoveragePage />
             ) : (
               <HomePage />
             )}

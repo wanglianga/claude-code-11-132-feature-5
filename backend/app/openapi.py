@@ -7,6 +7,7 @@ TAGS = [
     {"name": "engine", "description": "条件求值：服务端复核、编译计划重建、性能对照"},
     {"name": "drafts", "description": "草稿：绑定版本、乐观锁保存、隐藏字段暂存"},
     {"name": "submissions", "description": "正式提交：幂等请求号、服务端复核、列表"},
+    {"name": "coverage", "description": "有界覆盖检查：声明测试域、用例生成、隔离运行与回归集"},
 ]
 
 
@@ -31,6 +32,8 @@ def install(app):
                     op.setdefault("tags", ["forms"])
                 if path.startswith("/api/versions") or path.startswith("/api/forms/{form_id}/preview") or path == "/api/bench" or path.endswith("/bench"):
                     op.setdefault("tags", ["engine"])
+                elif path.startswith("/api/coverage") or "/coverage" in path:
+                    op.setdefault("tags", ["coverage"])
                 elif path.startswith("/api/drafts"):
                     op.setdefault("tags", ["drafts"])
                 elif path.startswith("/api/submissions"):

@@ -112,4 +112,38 @@ describe("engine", () => {
     const r = evaluate(sample, { carry_device: false });
     expect(r.errors).toEqual([]);
   });
+
+  it("numeric bounds: exact closed interval, hidden not checked", () => {
+    const def: Definition = {
+      schemaVersion: 1,
+      fields: [
+        { id: "flag", label: "开关", position: 0, type: "boolean", required: false, condition: null },
+        { id: "qty", label: "数量", position: 1, type: "decimal", scale: 0, required: false,
+          condition: { kind: "equals", fieldId: "flag", operand: true },
+          bounds: { min: "1", max: "10" } },
+      ],
+    };
+    expect(evaluate(def, { flag: true, qty: "1" }).errors).toEqual([]);
+    expect(evaluate(def, { flag: true, qty: "10" }).errors).toEqual([]);
+    expect(evaluate(def, { flag: true, qty: "0" }).errors.some((e) => e.code === "out_of_range")).toBe(true);
+    expect(evaluate(def, { flag: true, qty: "11" }).errors.some((e) => e.code === "out_of_range")).toBe(true);
+    // hidden (flag=false) with out-of-range stored value is never checked
+    const hidden = evaluate(def, { flag: false, qty: "11" });
+    expect(hidden.errors).toEqual([]);
+    expect(hidden.ignoredHidden).toContain("qty");
+  });
+
+  it("decimal bounds compare exactly at scale (0.10 within [0.09, 0.11])", () => {
+    const def: Definition = {
+      schemaVersion: 1,
+      fields: [
+        { id: "amt", label: "金额", position: 0, type: "decimal", scale: 2, required: false,
+          condition: null, bounds: { min: "0.09", max: "0.11" } },
+      ],
+    };
+    expect(evaluate(def, { amt: "0.10" }).errors).toEqual([]);
+    expect(evaluate(def, { amt: "0.09" }).errors).toEqual([]);
+    expect(evaluate(def, { amt: "0.08" }).errors.some((e) => e.code === "out_of_range")).toBe(true);
+    expect(evaluate(def, { amt: "0.12" }).errors.some((e) => e.code === "out_of_range")).toBe(true);
+  });
 });

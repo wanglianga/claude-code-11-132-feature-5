@@ -333,6 +333,12 @@ export function FieldEditor({
           </div>
         )}
 
+        {(field.type === "decimal" || field.type === "text") && (
+          <TestDomainEditor field={field} onChange={update} />
+        )}
+
+        {field.type === "decimal" && <BoundsEditor field={field} onChange={update} />}
+
         {field.type === "single_select" && (
           <div>
             <label className="field-label">选项</label>
@@ -413,6 +419,95 @@ export function FieldEditor({
               onChange={(c) => onChange({ ...field, condition: c })}
             />
           )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TestDomainEditor({ field, onChange }: { field: FieldDef; onChange: (patch: Partial<FieldDef>) => void }) {
+  const values = field.testDomain ?? [];
+  const updateAt = (i: number, v: string) => {
+    const next = [...values];
+    next[i] = v;
+    onChange({ testDomain: next });
+  };
+  return (
+    <div>
+      <label className="field-label">
+        有限测试域（覆盖检查用）
+        <span className="faint small" style={{ fontWeight: 400, marginLeft: 6 }}>
+          仅这些声明值会被生成为用例；工具不宣称覆盖任意输入
+        </span>
+      </label>
+      <div className="stack">
+        {values.map((v, i) => (
+          <div className="row" key={i} style={{ gap: 6 }}>
+            <input
+              type="text"
+              className="mono"
+              value={String(v)}
+              placeholder={field.type === "decimal" ? "精确定点数，如 0.10" : "字符串，如 ABC"}
+              onChange={(e) => updateAt(i, e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn sm icon ghost"
+              onClick={() => onChange({ testDomain: values.filter((_, j) => j !== i) })}
+            >
+              ✕
+            </button>
+          </div>
+        ))}
+        <button
+          type="button"
+          className="btn sm"
+          style={{ alignSelf: "flex-start" }}
+          onClick={() => onChange({ testDomain: [...values, field.type === "decimal" ? "0.10" : ""] })}
+        >
+          + 添加测试值
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function BoundsEditor({ field, onChange }: { field: FieldDef; onChange: (patch: Partial<FieldDef>) => void }) {
+  const min = field.bounds?.min ?? field.min ?? null;
+  const max = field.bounds?.max ?? field.max ?? null;
+  const set = (lo: string, hi: string) => {
+    const bounds: { min?: string | null; max?: string | null } = {};
+    if (lo.trim() !== "") bounds.min = lo.trim();
+    if (hi.trim() !== "") bounds.max = hi.trim();
+    const hasAny = "min" in bounds || "max" in bounds;
+    onChange({ bounds: hasAny ? bounds : undefined, min: undefined, max: undefined });
+  };
+  return (
+    <div>
+      <label className="field-label">
+        数值闭区间（可选）
+        <span className="faint small" style={{ fontWeight: 400, marginLeft: 6 }}>
+          按精确定点比较；隐藏字段不检验
+        </span>
+      </label>
+      <div className="row" style={{ gap: 10, maxWidth: 420 }}>
+        <div style={{ flex: 1 }}>
+          <input
+            type="text"
+            className="mono"
+            value={min == null ? "" : String(min)}
+            placeholder="下界 min（留空不限）"
+            onChange={(e) => set(e.target.value, max == null ? "" : String(max))}
+          />
+        </div>
+        <div style={{ flex: 1 }}>
+          <input
+            type="text"
+            className="mono"
+            value={max == null ? "" : String(max)}
+            placeholder="上界 max（留空不限）"
+            onChange={(e) => set(min == null ? "" : String(min), e.target.value)}
+          />
         </div>
       </div>
     </div>

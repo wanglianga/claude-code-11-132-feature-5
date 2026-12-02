@@ -7315,6 +7315,10 @@
      "label": "设备编号",
      "position": 1,
      "required": true,
+     "testDomain": [
+      "D-100",
+      "D-200"
+     ],
      "type": "text"
     },
     {
@@ -7344,12 +7348,21 @@
      "type": "single_select"
     },
     {
+     "bounds": {
+      "max": "5",
+      "min": "0"
+     },
      "condition": null,
      "id": "quantity",
      "label": "设备数量",
      "position": 3,
      "required": false,
      "scale": 0,
+     "testDomain": [
+      "0",
+      "1",
+      "2"
+     ],
      "type": "decimal"
     },
     {
@@ -7364,6 +7377,10 @@
      "position": 4,
      "required": false,
      "scale": 2,
+     "testDomain": [
+      "0.10",
+      "12.34"
+     ],
      "type": "decimal"
     },
     {
@@ -7395,6 +7412,9 @@
      "label": "备注",
      "position": 6,
      "required": false,
+     "testDomain": [
+      "已有备注"
+     ],
      "type": "text"
     },
     {
@@ -7419,6 +7439,9 @@
      "label": "紧急联系人电话（仅在不携带设备时需要）",
      "position": 7,
      "required": true,
+     "testDomain": [
+      "13800000000"
+     ],
      "type": "text"
     }
    ],
